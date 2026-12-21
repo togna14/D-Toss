@@ -304,10 +304,10 @@ function roundRectRayPoint(ax, ay, r, theta){
 }
 
 const LEVELS = [
-  { key: '100', rings: [0], base: '#5f3a35', alt: '#54312d', dots: ['#c9977a','#b17f62','#8a5a45','#d9b48a'] },
-  { key: '200', rings: [1], base: '#33475c', alt: '#2b3c4e', dots: ['#6f92b0','#8a92a6','#597087','#a9bcd0'] },
-  { key: '300', rings: [2,3], base: '#385644', alt: '#2f4a3a', dots: ['#6fa384','#8a7358','#557a63','#a9c2ae'] },
-  { key: '400', rings: [4], base: '#454340', alt: '#3a3835', dots: ['#8a92a6','#a08a6e','#6f6c66','#b8b3a8'] }
+  { key: '100', rings: [0], base: '#5f3a35', alt: '#56332f', seat: '#7a2e2a', tag: '#f0a89a', dots: ['#c9977a','#b17f62','#8a5a45','#d9b48a'] },
+  { key: '200', rings: [1], base: '#33475c', alt: '#2d4053', seat: '#2a4d78', tag: '#9cc2ec', dots: ['#6f92b0','#8a92a6','#597087','#a9bcd0'] },
+  { key: '300', rings: [2,3], base: '#385644', alt: '#32503e', seat: '#2e6045', tag: '#a3dcb7', dots: ['#6fa384','#8a7358','#557a63','#a9c2ae'] },
+  { key: '400', rings: [4], base: '#454340', alt: '#3f3d3a', seat: '#5a5650', tag: '#d6d0c4', dots: ['#8a92a6','#a08a6e','#6f6c66','#b8b3a8'] }
 ];
 function levelForRing(i){ return LEVELS.find(l => l.rings.includes(i)); }
 
@@ -533,6 +533,7 @@ function finalizeThrow(){
     save('dt_best', bestDist.toFixed(2));
   }
   landings.push({ x: landing.x, y: landing.y, points });
+  if(points >= 50) flashBurst(points >= 100 ? 90 : 40);
 
   popup = {
     text: points > 0 ? '+' + points : 'MISS',
@@ -617,178 +618,378 @@ function addRoundRectSubpath(c, cx, cy, ax, ay, r){
   c.closePath();
 }
 
-// ---- crowd / stands (pre-rendered once to an offscreen canvas for speed) ----
-let crowdLayer = null;
-function buildCrowdLayer(){
+// ---- arena (pre-rendered once to an offscreen canvas for speed) ----
+// The bowl is drawn the way a ticket-site seat map lays it out: concentric rounded-rect
+// tiers hugging the court, split into seat rows, with fans in every seat, aisles cutting
+// each level into sections, railings between levels and a painted court in the middle.
+let arenaLayer = null;
+let spectators = [];   // fan positions, used for camera flashes
+let flashes = [];
+const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// evenly spaced points (with outward normals) around a rounded rectangle centred on the origin
+function perimeterPoints(ax, ay, r, spacing, offset){
+  const sx = 2*(ax-r), sy = 2*(ay-r), q = Math.PI*r/2;
+  const segs = [
+    { len: sx, at: s => ({ x:-ax+r+s, y:-ay, nx:0, ny:-1 }) },
+    { len: q,  at: s => { const a=-Math.PI/2+s/r; return { x:ax-r+r*Math.cos(a), y:-ay+r+r*Math.sin(a), nx:Math.cos(a), ny:Math.sin(a) }; } },
+    { len: sy, at: s => ({ x:ax, y:-ay+r+s, nx:1, ny:0 }) },
+    { len: q,  at: s => { const a=s/r; return { x:ax-r+r*Math.cos(a), y:ay-r+r*Math.sin(a), nx:Math.cos(a), ny:Math.sin(a) }; } },
+    { len: sx, at: s => ({ x:ax-r-s, y:ay, nx:0, ny:1 }) },
+    { len: q,  at: s => { const a=Math.PI/2+s/r; return { x:-ax+r+r*Math.cos(a), y:ay-r+r*Math.sin(a), nx:Math.cos(a), ny:Math.sin(a) }; } },
+    { len: sy, at: s => ({ x:-ax, y:ay-r-s, nx:-1, ny:0 }) },
+    { len: q,  at: s => { const a=Math.PI+s/r; return { x:-ax+r+r*Math.cos(a), y:-ay+r+r*Math.sin(a), nx:Math.cos(a), ny:Math.sin(a) }; } }
+  ];
+  const L = segs.reduce((t,s)=>t+s.len, 0);
+  const n = Math.max(8, Math.floor(L/spacing)), step = L/n, out = [];
+  for(let i=0;i<n;i++){
+    let s = ((i+offset)*step) % L;
+    for(const seg of segs){
+      if(s <= seg.len){ out.push(seg.at(s)); break; }
+      s -= seg.len;
+    }
+  }
+  return out;
+}
+
+const AISLE_W = 5;
+const CW = court.w/2, CH = court.h/2;
+const AISLES = [
+  ...[-150,-50,50,150].flatMap(c => [{ kind:'v', c, side:-1 }, { kind:'v', c, side:1 }]),
+  ...[-55,55].flatMap(c => [{ kind:'h', c, side:-1 }, { kind:'h', c, side:1 }]),
+  ...[[-1,-1],[1,-1],[1,1],[-1,1]].map(([sx,sy]) => ({ kind:'d', sx, sy }))
+];
+function onAisle(x, y){ // x,y relative to the centre of the court
+  for(const a of AISLES){
+    if(a.kind === 'v' && Math.sign(y) === a.side && Math.abs(x-a.c) < AISLE_W) return true;
+    if(a.kind === 'h' && Math.sign(x) === a.side && Math.abs(y-a.c) < AISLE_W) return true;
+    if(a.kind === 'd'){
+      const qx = x - a.sx*CW, qy = y - a.sy*CH;
+      if((qx*a.sx + qy*a.sy) > 0 && Math.abs(qx*a.sy - qy*a.sx)/Math.SQRT2 < AISLE_W+1) return true;
+    }
+  }
+  return false;
+}
+
+const SHIRTS = ['#d9614f','#e2a05c','#f4f0e6','#2b2f3a','#5b7fb8','#4fae74','#c9c2b4','#8a5a9e','#e8c55a','#1e1e24','#a33b2e','#e2a05c'];
+const HAIR = ['#2b1d14','#4a3121','#7a5230','#c8a165','#1a1a1a','#8f8f8f','#2b1d14','#1a1a1a'];
+const SKIN = ['#f1c9a5','#e0ac69','#c68642','#8d5524','#ffdbac'];
+
+function buildArenaLayer(){
   const off = document.createElement('canvas');
   off.width = W*DPR; off.height = H*DPR;
-  const octx = off.getContext('2d');
-  octx.scale(DPR, DPR);
+  const o = off.getContext('2d');
+  o.scale(DPR, DPR);
   const cx = target.x, cy = target.y;
   const ringCount = 5;
+  spectators = [];
 
-  const innerAx = court.w/2 + 6, innerAy = court.h/2 + 6, innerR = 16;
+  const innerAx = CW + 6, innerAy = CH + 6, innerR = 16;
   function boundary(i){
     return i < 0
       ? { ax: innerAx, ay: innerAy, r: innerR }
       : { ax: ringHalfW(i), ay: ringHalfH(i), r: ringCorner(i) };
   }
+  function ringPath(b, grow){
+    addRoundRectSubpath(o, cx, cy, b.ax+grow, b.ay+grow, Math.max(b.r+grow, 2));
+  }
 
   let seed = 1337;
   function rnd(){ seed = (seed*9301+49297) % 233280; return seed/233280; }
+  function pick(a){ return a[Math.floor(rnd()*a.length)]; }
 
-  for(let i=ringCount-1;i>=0;i--){
-    const lvl = levelForRing(i);
-    const rowIdx = lvl.rings.indexOf(i);
-    const outer = boundary(i), inner = boundary(i-1);
-    octx.beginPath();
-    addRoundRectSubpath(octx, cx, cy, outer.ax, outer.ay, outer.r);
-    addRoundRectSubpath(octx, cx, cy, inner.ax, inner.ay, inner.r);
-    octx.fillStyle = rowIdx % 2 === 0 ? lvl.base : lvl.alt;
-    octx.fill('evenodd');
-  }
+  // concourse beyond the bowl: dark floor with a faint tile grid
+  o.fillStyle = '#101218';
+  o.fillRect(0,0,W,H);
+  o.strokeStyle = 'rgba(255,255,255,0.025)';
+  o.lineWidth = 1;
+  for(let x=0;x<W;x+=28){ o.beginPath(); o.moveTo(x,0); o.lineTo(x,H); o.stroke(); }
+  for(let y=0;y<H;y+=28){ o.beginPath(); o.moveTo(0,y); o.lineTo(W,y); o.stroke(); }
 
+  // outer wall of the bowl
+  const outerB = boundary(ringCount-1);
+  o.beginPath(); ringPath(outerB, 10);
+  o.fillStyle = '#23252d';
+  o.fill();
+
+  // seat rows: each ring is split into rows; outer rows sit higher, so they're lit a touch more
+  let rowNo = 0;
   for(let i=0;i<ringCount;i++){
     const lvl = levelForRing(i);
-    const b = boundary(i);
-    const ax = b.ax-6, ay = b.ay-6, r = Math.max(b.r-6,2);
-    const approxPerimeter = 2*(ax-r) + 2*(ay-r) + 2*Math.PI*r;
-    const dotCount = Math.max(60, Math.floor(approxPerimeter/8));
-    for(let d=0; d<dotCount; d++){
-      const theta = (d/dotCount)*Math.PI*2 + rnd()*0.04;
-      const pt = roundRectRayPoint(ax, ay, r, theta);
-      octx.beginPath();
-      octx.arc(cx+pt.x, cy+pt.y, 2.1, 0, Math.PI*2);
-      octx.fillStyle = lvl.dots[Math.floor(rnd()*lvl.dots.length)];
-      octx.globalAlpha = 0.85;
-      octx.fill();
+    const inner = boundary(i-1), outer = boundary(i);
+    const rows = Math.max(1, Math.round((outer.ay - inner.ay)/12.5));
+    for(let k=0;k<rows;k++){
+      const f0 = k/rows, f1 = (k+1)/rows;
+      const lerp = (a,b,f)=>a+(b-a)*f;
+      const b0 = { ax:lerp(inner.ax,outer.ax,f0), ay:lerp(inner.ay,outer.ay,f0), r:lerp(inner.r,outer.r,f0) };
+      const b1 = { ax:lerp(inner.ax,outer.ax,f1), ay:lerp(inner.ay,outer.ay,f1), r:lerp(inner.r,outer.r,f1) };
+      o.beginPath();
+      ringPath(b1, 0); ringPath(b0, 0);
+      o.fillStyle = (rowNo % 2) ? lvl.alt : lvl.base;
+      o.fill('evenodd');
+      o.fillStyle = 'rgba(255,255,255,' + (0.012*rowNo) + ')';
+      o.fill('evenodd');
+      // riser: the dark step face at the front of each row
+      o.beginPath(); ringPath(b0, 0);
+      o.strokeStyle = 'rgba(0,0,0,0.45)';
+      o.lineWidth = 1.6;
+      o.stroke();
+
+      // seats + fans along the middle of the row
+      const mid = { ax:(b0.ax+b1.ax)/2, ay:(b0.ay+b1.ay)/2, r:Math.max((b0.r+b1.r)/2,2) };
+      const scale = i === 0 ? 0.8 : 1;
+      const pts = perimeterPoints(mid.ax, mid.ay, mid.r, 8.6*scale, rnd());
+      for(const p of pts){
+        if(onAisle(p.x, p.y)) continue;
+        const px = cx+p.x, py = cy+p.y;
+        const ang = Math.atan2(p.ny, p.nx);
+        o.save();
+        o.translate(px, py);
+        o.rotate(ang);
+        o.scale(scale, scale);
+        // seat back (behind the fan, on the outward side)
+        o.fillStyle = lvl.seat;
+        o.fillRect(1.2, -3.4, 2.4, 6.8);
+        if(rnd() < 0.86){
+          // shoulders + head, seen from above, facing the court
+          o.beginPath();
+          o.ellipse(0.4, 0, 2.6, 4.1, 0, 0, Math.PI*2);
+          o.fillStyle = pick(SHIRTS);
+          o.fill();
+          o.beginPath();
+          o.arc(-0.6, 0, 2.15, 0, Math.PI*2);
+          o.fillStyle = rnd() < 0.82 ? pick(HAIR) : (rnd() < 0.5 ? pick(SKIN) : pick(SHIRTS));
+          o.fill();
+          spectators.push({ x:px, y:py });
+        } else {
+          o.fillStyle = lvl.seat;
+          o.fillRect(-2.2, -3.2, 3.4, 6.4);
+        }
+        o.restore();
+      }
+      rowNo++;
     }
   }
-  octx.globalAlpha = 1;
 
+  // aisles: concrete stairs cutting through the seating, clipped to the bowl
+  o.save();
+  o.beginPath();
+  ringPath(outerB, 0); ringPath(boundary(-1), 0);
+  o.clip('evenodd');
+  const segs = AISLES.map(a=>{
+    if(a.kind === 'v') return [cx+a.c, cy, cx+a.c, cy + a.side*400];
+    if(a.kind === 'h') return [cx, cy+a.c, cx + a.side*500, cy+a.c];
+    return [cx+a.sx*CW, cy+a.sy*CH, cx+a.sx*CW + a.sx*400, cy+a.sy*CH + a.sy*400];
+  });
+  for(const [x1,y1,x2,y2] of segs){
+    o.beginPath(); o.moveTo(x1,y1); o.lineTo(x2,y2);
+    o.strokeStyle = '#4b4741'; o.lineWidth = AISLE_W*2; o.lineCap = 'butt'; o.stroke();
+    o.setLineDash([1.5, 4.5]);
+    o.strokeStyle = 'rgba(0,0,0,0.35)'; o.lineWidth = AISLE_W*2 - 2; o.stroke();
+    o.setLineDash([]);
+  }
+  o.restore();
+
+  // railings + overhang shadow between levels
   for(let i=0;i<ringCount-1;i++){
     if(levelForRing(i).key === levelForRing(i+1).key) continue;
-    const a = boundary(i), b2 = boundary(i+1);
-    const midAx = (a.ax+b2.ax)/2, midAy = (a.ay+b2.ay)/2, midR = (a.r+b2.r)/2;
-    octx.beginPath();
-    addRoundRectSubpath(octx, cx, cy, midAx, midAy, midR);
-    octx.strokeStyle = '#a89a86';
-    octx.lineWidth = 8;
-    octx.stroke();
+    const b = boundary(i);
+    o.beginPath(); ringPath(b, -3);
+    o.strokeStyle = 'rgba(0,0,0,0.35)'; o.lineWidth = 6; o.stroke();
+    o.beginPath(); ringPath(b, 0);
+    o.strokeStyle = '#17181d'; o.lineWidth = 5; o.stroke();
+    o.beginPath(); ringPath(b, 1.5);
+    o.strokeStyle = 'rgba(220,226,240,0.45)'; o.lineWidth = 1.2; o.stroke();
   }
+  // lit lip of the outer wall
+  o.beginPath(); ringPath(outerB, 1);
+  o.strokeStyle = 'rgba(220,226,240,0.35)'; o.lineWidth = 1.5; o.stroke();
+  o.beginPath(); ringPath(outerB, 10);
+  o.strokeStyle = '#08090c'; o.lineWidth = 2; o.stroke();
 
-  const outer = boundary(ringCount-1);
-  octx.strokeStyle = 'rgba(10,10,14,0.55)';
-  octx.lineWidth = 5;
-  for(let a=0; a<360; a+=22.5){
-    const rad = a*Math.PI/180;
-    const p1 = roundRectRayPoint(innerAx, innerAy, innerR, rad);
-    const p2 = roundRectRayPoint(outer.ax, outer.ay, outer.r, rad);
-    octx.beginPath();
-    octx.moveTo(cx+p1.x, cy+p1.y);
-    octx.lineTo(cx+p2.x, cy+p2.y);
-    octx.stroke();
-  }
-
-  octx.font = 'bold 13px ' + FONT;
-  octx.textAlign = 'center';
-  octx.textBaseline = 'middle';
+  // section number tags, ticket-map style
+  o.textAlign = 'center';
+  o.textBaseline = 'middle';
+  o.font = '700 10px ' + FONT;
+  const tagAngles = [-90, -45, 0, 45, 90, 135, 180, 225];
   LEVELS.forEach(lvl=>{
-    const outerIdx = Math.max(...lvl.rings);
-    const b = boundary(outerIdx);
-    [45,135,225,315].forEach(a=>{
-      const rad = a*Math.PI/180;
-      const pt = roundRectRayPoint(b.ax-14, b.ay-14, Math.max(b.r-10,2), rad);
-      octx.fillStyle = 'rgba(255,255,255,0.55)';
-      octx.fillText(lvl.key, cx+pt.x, cy+pt.y);
+    const ri = Math.max(...lvl.rings);
+    const b = boundary(ri), bi = boundary(ri-1);
+    const ax = (b.ax+bi.ax)/2, ay = (b.ay+bi.ay)/2, r = Math.max((b.r+bi.r)/2, 2);
+    tagAngles.forEach((deg, n)=>{
+      const diag = deg % 90 !== 0;
+      const pt = roundRectRayPoint(ax, ay, r, (deg + (diag ? 11 : 0)) * Math.PI/180);
+      const label = lvl.key[0] + '0' + (n+1);
+      o.beginPath();
+      addRoundRectSubpath(o, cx+pt.x, cy+pt.y, 12, 6.5, 4);
+      o.fillStyle = 'rgba(10,12,16,0.78)';
+      o.fill();
+      o.fillStyle = lvl.tag;
+      o.fillText(label, cx+pt.x, cy+pt.y+0.5);
     });
   });
 
-  const vgrad = octx.createRadialGradient(cx,cy, Math.min(outer.ax,outer.ay)*0.75, cx,cy, Math.max(outer.ax,outer.ay)*1.25);
-  vgrad.addColorStop(0, 'rgba(0,0,0,0)');
-  vgrad.addColorStop(1, 'rgba(0,0,0,0.45)');
-  octx.fillStyle = vgrad;
-  octx.fillRect(0,0,W,H);
+  drawCourtInto(o);
 
-  crowdLayer = off;
+  // arena lighting: bright over the floor, falling off into the upper deck
+  const glow = o.createRadialGradient(cx, cy, 60, cx, cy, 520);
+  glow.addColorStop(0, 'rgba(255,236,200,0.10)');
+  glow.addColorStop(0.45, 'rgba(255,236,200,0.03)');
+  glow.addColorStop(1, 'rgba(0,0,0,0.50)');
+  o.fillStyle = glow;
+  o.fillRect(0,0,W,H);
+
+  arenaLayer = off;
 }
-buildCrowdLayer();
-// re-render labels once the web font has arrived
-if(document.fonts && document.fonts.ready) document.fonts.ready.then(buildCrowdLayer);
+
+// ---- the court itself: apron, hardwood, paint and lines ----
+function drawCourtInto(o){
+  const A = 12; // apron width
+  const ix = court.x + A, iy = court.y + A, iw = court.w - 2*A, ih = court.h - 2*A;
+  const ty = target.y;
+  let seed = 4242;
+  function rnd(){ seed = (seed*9301+49297) % 233280; return seed/233280; }
+
+  // apron (out-of-bounds painted floor)
+  o.beginPath(); addRoundRectSubpath(o, target.x, ty, court.w/2, court.h/2, 10);
+  o.fillStyle = '#1d2c4c';
+  o.fill();
+
+  // hardwood: lengthwise planks with varied tone and staggered joints
+  o.save();
+  o.beginPath(); o.rect(ix, iy, iw, ih); o.clip();
+  const tones = ['#cb9b5f','#c4935a','#d1a467','#bf8e55','#c8985d'];
+  for(let y=iy; y<iy+ih; y+=6){
+    let x = ix - rnd()*90;
+    while(x < ix+iw){
+      const len = 70 + rnd()*90;
+      o.fillStyle = tones[Math.floor(rnd()*tones.length)];
+      o.fillRect(x, y, len, 6);
+      o.fillStyle = 'rgba(0,0,0,0.12)';
+      o.fillRect(x, y, 0.8, 6);
+      x += len;
+    }
+    o.fillStyle = 'rgba(0,0,0,0.07)';
+    o.fillRect(ix, y, iw, 0.7);
+  }
+  const sheen = o.createRadialGradient(target.x, ty, 10, target.x, ty, iw*0.55);
+  sheen.addColorStop(0, 'rgba(255,245,225,0.22)');
+  sheen.addColorStop(1, 'rgba(60,30,0,0.10)');
+  o.fillStyle = sheen;
+  o.fillRect(ix, iy, iw, ih);
+  o.restore();
+
+  // paint: keys and the centre circle in the home colour
+  const PAINT = 'rgba(160,48,40,0.88)';
+  const keyW = 82, keyL = 85;
+  o.fillStyle = PAINT;
+  o.fillRect(ix, ty-keyW/2, keyL, keyW);
+  o.fillRect(ix+iw-keyL, ty-keyW/2, keyL, keyW);
+  o.beginPath(); o.arc(target.x, ty, 27, 0, Math.PI*2); o.fill();
+
+  // lines
+  o.strokeStyle = '#f6f2ea';
+  o.lineWidth = 2.5;
+  o.strokeRect(ix, iy, iw, ih);
+  o.beginPath(); o.moveTo(target.x, iy); o.lineTo(target.x, iy+ih); o.stroke();
+  o.beginPath(); o.arc(target.x, ty, 27, 0, Math.PI*2); o.stroke();
+  o.lineWidth = 1.5;
+  o.beginPath(); o.arc(target.x, ty, 14, 0, Math.PI*2); o.stroke();
+  o.beginPath(); o.arc(target.x, ty, 3, 0, Math.PI*2); o.fillStyle = '#f6f2ea'; o.fill();
+  o.lineWidth = 2.5;
+
+  [[ix, 1], [ix+iw, -1]].forEach(([bx, d])=>{
+    o.strokeRect(d>0 ? bx : bx-keyL, ty-keyW/2, keyL, keyW);
+    // free-throw circle: solid outside the key, dashed inside
+    const fx = bx + d*keyL;
+    o.beginPath(); o.arc(fx, ty, 28, d>0 ? -Math.PI/2 : Math.PI/2, d>0 ? Math.PI/2 : Math.PI*1.5); o.stroke();
+    o.setLineDash([5,5]);
+    o.beginPath(); o.arc(fx, ty, 28, d>0 ? Math.PI/2 : -Math.PI/2, d>0 ? Math.PI*1.5 : Math.PI/2); o.stroke();
+    o.setLineDash([]);
+    // three-point line: straight corner lines into an arc around the hoop
+    const hx = bx + d*24, R = 108, cyOff = ih/2 - 13;
+    const dx = Math.sqrt(R*R - cyOff*cyOff);
+    o.beginPath();
+    o.moveTo(bx, ty - cyOff); o.lineTo(hx + d*dx, ty - cyOff);
+    o.moveTo(bx, ty + cyOff); o.lineTo(hx + d*dx, ty + cyOff);
+    o.stroke();
+    const a = Math.atan2(cyOff, dx);
+    o.beginPath();
+    if(d>0) o.arc(hx, ty, R, -a, a); else o.arc(hx, ty, R, Math.PI-a, Math.PI+a);
+    o.stroke();
+    // restricted-area arc
+    o.lineWidth = 1.5;
+    o.beginPath();
+    if(d>0) o.arc(hx, ty, 13, -Math.PI/2, Math.PI/2); else o.arc(hx, ty, 13, Math.PI/2, Math.PI*1.5);
+    o.stroke();
+    o.lineWidth = 2.5;
+
+    // basket stanchion on the apron, backboard, rim and net seen from above
+    o.fillStyle = '#2a2d35';
+    o.fillRect(d>0 ? bx-11 : bx+3, ty-14, 8, 28);
+    o.fillStyle = '#5a5f6b';
+    o.fillRect(d>0 ? bx-3 : bx-16, ty-2, 19, 4);
+    const bbx = bx + d*16;
+    o.strokeStyle = '#ffffff'; o.lineWidth = 3;
+    o.beginPath(); o.moveTo(bbx, ty-15); o.lineTo(bbx, ty+15); o.stroke();
+    o.beginPath(); o.arc(hx, ty, 6, 0, Math.PI*2);
+    o.strokeStyle = '#e0682d'; o.lineWidth = 2; o.stroke();
+    o.beginPath(); o.arc(hx, ty, 4, 0, Math.PI*2);
+    o.strokeStyle = 'rgba(255,255,255,0.55)'; o.lineWidth = 1; o.stroke();
+    o.strokeStyle = '#f6f2ea'; o.lineWidth = 2.5;
+  });
+
+  // apron lettering
+  o.fillStyle = 'rgba(246,242,234,0.55)';
+  o.textAlign = 'center';
+  o.textBaseline = 'middle';
+  o.font = '9px ' + DISPLAY_FONT;
+  [-1,1].forEach(s=>{
+    o.fillText('DILDO TOSS', target.x - 120, ty + s*(court.h/2 - A/2));
+    o.fillText('DILDO TOSS', target.x + 120, ty + s*(court.h/2 - A/2));
+  });
+
+  // outer court border
+  o.beginPath(); addRoundRectSubpath(o, target.x, ty, court.w/2, court.h/2, 10);
+  o.strokeStyle = 'rgba(0,0,0,0.55)'; o.lineWidth = 2; o.stroke();
+}
+
+buildArenaLayer();
+// re-render lettering once the web font has arrived
+if(document.fonts && document.fonts.ready) document.fonts.ready.then(buildArenaLayer);
+
+// ---- camera flashes in the crowd (a burst when someone lands a big toss) ----
+function flashBurst(n){
+  if(reduceMotion || !spectators.length) return;
+  const now = performance.now();
+  for(let i=0;i<n;i++){
+    const s = spectators[Math.floor(Math.random()*spectators.length)];
+    flashes.push({ x:s.x, y:s.y, t0: now + Math.random()*900 });
+  }
+}
+function drawFlashes(){
+  const now = performance.now();
+  if(!reduceMotion && Math.random() < 0.04) flashBurst(1);
+  flashes = flashes.filter(f => now - f.t0 < 180);
+  ctx.save();
+  for(const f of flashes){
+    const age = now - f.t0;
+    if(age < 0) continue;
+    const a = 1 - age/180;
+    const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, 9);
+    g.addColorStop(0, 'rgba(255,255,255,' + a + ')');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(f.x-9, f.y-9, 18, 18);
+  }
+  ctx.restore();
+}
 
 // ---- drawing helpers ----
 function drawStadium(){
-  ctx.drawImage(crowdLayer, 0, 0, W, H);
-
-  ctx.fillStyle = '#bd8f57';
-  roundRect(court.x, court.y, court.w, court.h, 10);
-  ctx.fill();
-
-  ctx.save();
-  roundRect(court.x, court.y, court.w, court.h, 10);
-  ctx.clip();
-  ctx.strokeStyle = 'rgba(0,0,0,0.05)';
-  ctx.lineWidth = 1;
-  for(let x=court.x; x<court.x+court.w; x+=14){
-    ctx.beginPath();
-    ctx.moveTo(x, court.y);
-    ctx.lineTo(x, court.y+court.h);
-    ctx.stroke();
-  }
-  // soft arena-light sheen over the floor
-  const sheen = ctx.createRadialGradient(target.x, target.y, 10, target.x, target.y, court.w*0.6);
-  sheen.addColorStop(0, 'rgba(255,240,210,0.16)');
-  sheen.addColorStop(1, 'rgba(0,0,0,0.08)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(court.x, court.y, court.w, court.h);
-  ctx.restore();
-
-  ctx.strokeStyle = '#f4f0e6';
-  ctx.lineWidth = 3;
-  roundRect(court.x, court.y, court.w, court.h, 10);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(target.x, court.y);
-  ctx.lineTo(target.x, court.y+court.h);
-  ctx.stroke();
-
-  // half court circle — the scoring target, with a faint bullseye fill
-  ctx.beginPath();
-  ctx.arc(target.x, target.y, 27, 0, Math.PI*2);
-  ctx.fillStyle = 'rgba(226,160,92,0.22)';
-  ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(target.x, target.y, 4, 0, Math.PI*2);
-  ctx.fillStyle = '#f4f0e6';
-  ctx.fill();
-
-  drawKey(court.x, 1);
-  drawKey(court.x+court.w, -1);
-
-  drawHoop(court.x + 6, target.y);
-  drawHoop(court.x + court.w - 6, target.y);
+  ctx.drawImage(arenaLayer, 0, 0, W, H);
+  drawFlashes();
 }
-
-function drawKey(baseX, dir){
-  const width = 82, len = 87;
-  ctx.strokeRect(dir>0 ? baseX : baseX-len, target.y - width/2, len, width);
-  ctx.beginPath();
-  ctx.arc(dir>0 ? baseX+len : baseX-len, target.y, 30, 0, Math.PI*2);
-  ctx.stroke();
-}
-
-function drawHoop(x,y){
-  ctx.save();
-  ctx.strokeStyle = '#d97b3f';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.ellipse(x, y, 3, 9, 0, 0, Math.PI*2);
-  ctx.stroke();
-  ctx.restore();
-}
-
 function roundRect(x,y,w,h,r){
   ctx.beginPath();
   ctx.moveTo(x+r,y);
