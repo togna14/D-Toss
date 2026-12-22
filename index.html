@@ -166,6 +166,19 @@
     border-color:var(--text);
     box-shadow:0 0 0 2px rgba(0,0,0,0.4);
   }
+  /* phones held upright: compact header, court turned upright */
+  @media (max-width:600px) and (orientation:portrait){
+    body{justify-content:flex-start;padding:8px 8px 20px}
+    h1{font-size:26px;margin:0}
+    .subtitle{display:none}
+    .color-picker{margin:4px 0 6px}
+    .color-swatch{width:28px;height:28px}
+    .hud{gap:2px 12px;padding:6px 10px;margin-bottom:6px;font-size:12px}
+    #gameCanvas{aspect-ratio:620/960;width:min(100%, calc((100vh - 250px) * 0.6458));width:min(100%, calc((100svh - 250px) * 0.6458))}
+    .status-line{margin-top:6px;font-size:13px}
+    .controls{margin-top:6px}
+    .controls button{padding:12px 0}
+  }
   @media (prefers-reduced-motion: reduce){
     *{transition:none !important;}
   }
@@ -194,7 +207,7 @@
 
   <canvas id="gameCanvas" width="1000" height="700"></canvas>
 
-  <div class="status-line" id="statusLine">Press SPACE or tap to find your seat</div>
+  <div class="status-line" id="statusLine">Tap to find your seat</div>
 
   <div class="controls">
     <button id="muteBtn" type="button" aria-label="Mute sound" title="Sound on/off">🔊</button>
@@ -214,9 +227,24 @@ const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 const W = 1000, H = 700;
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
-canvas.width = W * DPR;
-canvas.height = H * DPR;
-ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+const PHONE = window.matchMedia('(max-width:600px) and (orientation:portrait)');
+const TOUCH = window.matchMedia('(pointer:coarse)').matches;
+const GO = TOUCH ? 'Tap' : 'Press SPACE or tap';
+let portrait = PHONE.matches;
+let VW = W, VH = H;   // size of the visible canvas, in game units
+function sizeCanvas(){
+  portrait = PHONE.matches;
+  VW = portrait ? 620 : W;
+  VH = portrait ? 960 : H;
+  canvas.width = VW * DPR;
+  canvas.height = VH * DPR;
+}
+sizeCanvas();
+// text drawn on the court is turned back so it reads upright on a phone
+function upright(c, x, y){
+  c.translate(x, y);
+  if(portrait) c.rotate(Math.PI/2);
+}
 const FONT = 'Inter, "Segoe UI", Arial, sans-serif';
 const DISPLAY_FONT = 'Bungee, Impact, sans-serif';
 
@@ -446,7 +474,7 @@ muteBtn.addEventListener('click', ()=>{ muted = !muted; save('dt_muted', muted ?
 resetBtn.addEventListener('click', ()=>{
   newRound();
   stateName = 'idle';
-  statusLine.textContent = 'New round — press SPACE or tap to find your seat';
+  statusLine.textContent = 'New round — ' + GO.toLowerCase() + ' to find your seat';
 });
 
 function newRound(){
@@ -545,7 +573,7 @@ function finalizeThrow(){
   refreshHud();
   lastResult = { label, points, feet };
   resultAt = performance.now();
-  const next = attempts >= ROUND_LEN ? 'SPACE for final score' : 'SPACE to toss again';
+  const next = attempts >= ROUND_LEN ? (TOUCH ? 'Tap' : 'SPACE') + ' for final score' : (TOUCH ? 'Tap' : 'SPACE') + ' to toss again';
   statusLine.textContent = label + '  (+' + points + ' pts, ' + feet + ' ft off) — ' + next;
   stateName = 'result';
 }
@@ -559,7 +587,7 @@ function shotClockViolation(){
   beep(160, 0.35, 'sawtooth', 0.15);
   lastResult = { label: 'SHOT CLOCK VIOLATION!', points: 0, feet: null };
   resultAt = performance.now();
-  const next = attempts >= ROUND_LEN ? 'SPACE for final score' : 'SPACE to try again';
+  const next = attempts >= ROUND_LEN ? (TOUCH ? 'Tap' : 'SPACE') + ' for final score' : (TOUCH ? 'Tap' : 'SPACE') + ' to try again';
   statusLine.textContent = 'SHOT CLOCK VIOLATION! Too slow — 0 pts. ' + next;
   stateName = 'violation';
 }
@@ -577,7 +605,7 @@ function endRound(){
   refreshHud();
   resultAt = performance.now();
   stateName = 'gameover';
-  statusLine.textContent = (newHigh ? 'New high score! ' : 'Round over! ') + 'Final score ' + score + ' — SPACE for a new round';
+  statusLine.textContent = (newHigh ? 'New high score! ' : 'Round over! ') + 'Final score ' + score + ' — ' + (TOUCH ? 'tap' : 'SPACE') + ' for a new round';
 }
 
 // ---- update (time-based, so speed is the same on 60Hz and 120Hz screens) ----
@@ -820,12 +848,15 @@ function buildArenaLayer(){
       const diag = deg % 90 !== 0;
       const pt = roundRectRayPoint(ax, ay, r, (deg + (diag ? 11 : 0)) * Math.PI/180);
       const label = lvl.key[0] + '0' + (n+1);
+      o.save();
+      upright(o, cx+pt.x, cy+pt.y);
       o.beginPath();
-      addRoundRectSubpath(o, cx+pt.x, cy+pt.y, 12, 6.5, 4);
+      addRoundRectSubpath(o, 0, 0, 12, 6.5, 4);
       o.fillStyle = 'rgba(10,12,16,0.78)';
       o.fill();
       o.fillStyle = lvl.tag;
-      o.fillText(label, cx+pt.x, cy+pt.y+0.5);
+      o.fillText(label, 0, 0.5);
+      o.restore();
     });
   });
 
@@ -1004,6 +1035,7 @@ function drawPlayer(){
   ctx.save();
   ctx.translate(player.x, player.y);
   ctx.rotate(playerBaseAngle * Math.PI/180);
+  if(portrait) ctx.scale(1.35, 1.35);
   // soft spotlight under the player so they stand out from the crowd
   ctx.beginPath();
   ctx.arc(0, -4, 30, 0, Math.PI*2);
@@ -1092,13 +1124,16 @@ function drawPowerArrow(power, alpha){
   ctx.font = 'bold 14px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(Math.round(power)+'%', ex + dx*22, ey + dy*22);
+  if(portrait) ctx.font = 'bold 24px ' + FONT;
+  upright(ctx, ex + dx*26, ey + dy*26);
+  ctx.fillText(Math.round(power)+'%', 0, 0);
   ctx.restore();
 }
 
 function drawThrownObject(x, y, heightOffset, spin){
   ctx.save();
-  ctx.translate(x, y - heightOffset);
+  ctx.translate(portrait ? x + heightOffset : x, portrait ? y : y - heightOffset);
+  if(portrait) ctx.rotate(Math.PI/2);
   const arcScale = 1 + heightOffset/140;
   const bonusScale = bonusActive ? 2 : 1; // the black toy is twice the size
   ctx.rotate(spin);
@@ -1235,17 +1270,18 @@ function drawPopup(){
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 5;
   ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-  const y = popup.y - age*40;
-  ctx.strokeText(popup.text, popup.x, y);
+  // float toward the top of the screen in either layout
+  upright(ctx, popup.x, popup.y);
+  ctx.strokeText(popup.text, 0, -age*40);
   ctx.fillStyle = popup.color;
-  ctx.fillText(popup.text, popup.x, y);
+  ctx.fillText(popup.text, 0, -age*40);
   ctx.restore();
 }
 
 function drawShotClock(){
   const secs = Math.max(0, shotClockRemaining);
   const urgent = secs <= 3;
-  const cx = W/2, cy = 34;
+  const cx = VW/2, cy = 34;
   ctx.save();
 
   ctx.beginPath();
@@ -1275,19 +1311,19 @@ function drawBanner(text, color){
   ctx.textBaseline = 'middle';
   const w = ctx.measureText(text).width + 40;
   ctx.beginPath();
-  addRoundRectSubpath(ctx, W/2, 34, w/2, 22, 12);
+  addRoundRectSubpath(ctx, VW/2, 34, w/2, 22, 12);
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   ctx.fill();
   ctx.fillStyle = color;
-  ctx.fillText(text, W/2, 35);
+  ctx.fillText(text, VW/2, 35);
   ctx.restore();
 }
 
 function drawGameOver(){
   ctx.save();
   ctx.fillStyle = 'rgba(8,10,14,0.72)';
-  ctx.fillRect(0,0,W,H);
-  const cx = W/2, cy = H/2;
+  ctx.fillRect(0,0,VW,VH);
+  const cx = VW/2, cy = VH/2;
   ctx.beginPath();
   addRoundRectSubpath(ctx, cx, cy, 230, 130, 18);
   ctx.fillStyle = '#161a24';
@@ -1310,25 +1346,30 @@ function drawGameOver(){
   ctx.fillText(hits + ' in the circle  ·  high score ' + highScore, cx, cy+36);
   ctx.fillStyle = '#9aa2b6';
   ctx.font = '15px ' + FONT;
-  ctx.fillText('Press SPACE or tap for a new round', cx, cy+82);
+  ctx.fillText(GO + ' for a new round', cx, cy+82);
   ctx.restore();
 }
 
 // ---- main draw ----
 function draw(){
-  ctx.clearRect(0,0,W,H);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.fillStyle = '#101218';
+  ctx.fillRect(0,0,VW,VH);
+
+  // the court and everything on it (turned a quarter on phones)
+  ctx.save();
+  if(portrait){
+    ctx.translate(VW/2, VH/2 + 30);
+    ctx.rotate(-Math.PI/2);
+    ctx.translate(-W/2, -H/2);
+  }
   drawStadium();
   if(stateName !== 'gameover') drawPastLandings();
   drawPlayer();
-
-  if(stateName === 'idle'){
-    drawBanner('Find a seat and step up', '#e9ecf2');
-  } else if(stateName === 'aiming'){
+  if(stateName === 'aiming'){
     drawAimCursor();
-    drawShotClock();
   } else if(stateName === 'power'){
     drawPowerArrow(powerVal, 0.95);
-    drawShotClock();
   } else if(stateName === 'throwing'){
     drawPowerArrow(lockedPower, 0.35);
     const t = throwT/throwDuration;
@@ -1343,12 +1384,17 @@ function draw(){
     drawShadow(landing.x, landing.y, bonusActive ? 2 : 1);
     drawThrownObject(landing.x, landing.y, 0, 0);
     drawPopup();
-  } else if(stateName === 'violation'){
-    drawBanner('SHOT CLOCK VIOLATION', '#d9614f');
-  } else if(stateName === 'gameover'){
-    drawGameOver();
   }
+  ctx.restore();
+
+  // banners, clock and scoreboard stay upright
+  if(stateName === 'idle') drawBanner('Find a seat and step up', '#e9ecf2');
+  else if(stateName === 'aiming' || stateName === 'power') drawShotClock();
+  else if(stateName === 'violation') drawBanner('SHOT CLOCK VIOLATION', '#d9614f');
+  else if(stateName === 'gameover') drawGameOver();
 }
+
+PHONE.addEventListener('change', ()=>{ sizeCanvas(); buildArenaLayer(); });
 
 // ---- keep the round alive across page reloads caused by a new version ----
 const hot = window.claude && window.claude.hot;
@@ -1362,7 +1408,7 @@ function restore(d){
   streakCount = d.streakCount|0;
   landings = Array.isArray(d.landings) ? d.landings : [];
   setBonusActive(!!d.bonusActive);
-  if(attempts > 0) statusLine.textContent = 'Welcome back — press SPACE or tap to keep tossing';
+  if(attempts > 0) statusLine.textContent = 'Welcome back — ' + GO.toLowerCase() + ' to keep tossing';
 }
 
 let last = performance.now();
@@ -1374,6 +1420,12 @@ function loop(now){
   requestAnimationFrame(loop);
 }
 function start(d){
+  if(TOUCH){
+    const help = document.querySelector('.instructions');
+    help.innerHTML = help.innerHTML.replace(/Press <kbd>SPACE<\/kbd> or tap/, 'Tap');
+  } else {
+    statusLine.textContent = 'Press SPACE or tap to find your seat';
+  }
   restore(d);
   refreshHud();
   if(hot && hot.snapshot) hot.snapshot(snapshotState);
