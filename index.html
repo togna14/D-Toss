@@ -275,6 +275,8 @@ const target = { x: court.x + court.w/2, y: court.y + court.h/2 }; // half-court
 const maxDist = 500;        // px a 100% power throw travels
 const MIN_ARROW = 55;       // arrow length at 0% power
 const MAX_ARROW = maxDist;  // arrow length at 100% power
+// the throw lands exactly where the power arrow's tip points, so what you see is what you get
+function arrowLength(power){ return MIN_ARROW + (power/100) * (MAX_ARROW - MIN_ARROW); }
 
 // ---- seating bowl: 5 rounded-rectangle rows hugging the court, grouped into 4 labeled levels ----
 function ringHalfW(i){ return court.w/2 + 20 + i*45; }
@@ -481,10 +483,10 @@ function startThrow(){
   stateName = 'throwing';
   throwT = 0;
   const rad = (playerBaseAngle + lockedAngle) * Math.PI/180;
-  // small human wobble so it's not a laser
-  const wobbleAngle = rad + (Math.random()-0.5)*0.035;
-  const wobblePower = lockedPower * (0.965 + Math.random()*0.07);
-  const dist = (wobblePower/100) * maxDist;
+  // a tiny human wobble so it's not a laser, small enough that an arrow tip
+  // centred in the circle still lands in the circle
+  const wobbleAngle = rad + (Math.random()-0.5)*0.012;
+  const dist = arrowLength(lockedPower) * (0.988 + Math.random()*0.024);
   throwStart = { x: player.x, y: player.y };
   throwEnd = {
     x: player.x + Math.sin(wobbleAngle) * dist,
@@ -1054,7 +1056,7 @@ function drawAimCursor(){
 
 // power is shown by the aim arrow itself stretching in and out, like a kick-meter
 function drawPowerArrow(power, alpha){
-  const len = MIN_ARROW + (power/100) * (MAX_ARROW - MIN_ARROW);
+  const len = arrowLength(power);
   const rad = (playerBaseAngle + lockedAngle) * Math.PI/180;
   const dx = Math.sin(rad), dy = -Math.cos(rad);
   const ex = player.x + dx*len;
