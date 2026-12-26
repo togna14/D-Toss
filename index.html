@@ -176,9 +176,10 @@
     .hud{ gap:2px 14px; padding:6px 12px; font-size:13px; margin-bottom:8px; border-radius:10px; }
     .hud-extra{ display:none; }
     .status-line{ font-size:14px; margin-top:8px; min-height:40px; }
-    .controls{ margin-top:8px; }
-    .instructions{ font-size:13px; margin-top:10px; }
+    .controls{ margin-top:10px; justify-content:center; }
+    #tapBtn, .instructions{ display:none; }
   }
+  html{ touch-action:manipulation; }
   body.portrait #gameCanvas{ max-width:min(100%, 620px); max-height:calc(100svh - 140px); width:auto; }
   @media (prefers-reduced-motion: reduce){
     *{transition:none !important;}
@@ -274,8 +275,8 @@ function save(key, val){ try{ localStorage.setItem(key, val); }catch(e){} }
 const ROUND_LEN = 10;
 // touch screens get "Tap" in the hints instead of "SPACE"
 const TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
-const KEY = TOUCH ? 'Tap' : 'SPACE';
-if(TOUCH) statusLine.textContent = 'Tap the court to find your seat';
+const KEY = TOUCH ? 'Tap anywhere' : 'SPACE';
+if(TOUCH) statusLine.textContent = 'Tap anywhere to start';
 const PX_PER_FT = 5.0;
 
 // ---- streak bonus: 3 center-circle landings in a row unlocks the black toy + 2x points ----
@@ -448,17 +449,19 @@ function beep(freq, dur, type='sine', vol=0.18){
 }
 
 // ---- input ---- (spacebar, the on-screen button, and a tap on the canvas all trigger the same action)
-function triggerAction(){
+// snap (optional) holds the meter values from the moment a finger touched down,
+// so a tap locks exactly where the meter was when it started, not when it lifted
+function triggerAction(snap){
   if(stateName === 'idle'){
     if(attempts >= ROUND_LEN) newRound();
     beep(440,0.08);
     startAiming();
   } else if(stateName === 'aiming'){
-    lockedAngle = aimAngle;
+    lockedAngle = snap ? snap.aim : aimAngle;
     beep(660,0.08);
     startPower();
   } else if(stateName === 'power'){
-    lockedPower = powerVal;
+    lockedPower = snap ? snap.power : powerVal;
     beep(880,0.1);
     startThrow();
   } else if(stateName === 'result' || stateName === 'violation'){
@@ -483,13 +486,39 @@ window.addEventListener('keydown', (e)=>{
 });
 
 const tapBtn = document.getElementById('tapBtn');
-tapBtn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); triggerAction(); });
-canvas.addEventListener('pointerdown', (e)=>{ e.preventDefault(); triggerAction(); });
+tapBtn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); e.stopPropagation(); triggerAction(); });
+
+// mouse and pen: act instantly on the court
+canvas.addEventListener('pointerdown', (e)=>{
+  if(e.pointerType === 'touch') return;
+  e.preventDefault();
+  triggerAction();
+});
+
+// touch: a tap anywhere on the page (except buttons) plays, but a swipe scrolls the page.
+// The browser cancels the pointer when it starts scrolling, so only real taps count.
+let touchStart = null;
+document.addEventListener('pointerdown', (e)=>{
+  if(e.pointerType !== 'touch' || !e.isPrimary) return;
+  if(e.target.closest('button, a, input, summary, details')) { touchStart = null; return; }
+  touchStart = { id:e.pointerId, x:e.clientX, y:e.clientY, t:performance.now(),
+                 state:stateName, aim:aimAngle, power:powerVal };
+}, { passive:true });
+document.addEventListener('pointerup', (e)=>{
+  const s = touchStart;
+  touchStart = null;
+  if(!s || e.pointerId !== s.id) return;
+  if(Math.hypot(e.clientX-s.x, e.clientY-s.y) > 12) return;   // it was a swipe
+  if(performance.now() - s.t > 700) return;                   // a long press, not a tap
+  if(stateName !== s.state) return;                           // the game moved on meanwhile
+  triggerAction(s);
+});
+document.addEventListener('pointercancel', ()=>{ touchStart = null; });
 muteBtn.addEventListener('click', ()=>{ muted = !muted; save('dt_muted', muted ? '1' : '0'); renderMute(); });
 resetBtn.addEventListener('click', ()=>{
   newRound();
   stateName = 'idle';
-  statusLine.textContent = 'New round — press SPACE or tap to find your seat';
+  statusLine.textContent = TOUCH ? 'New round — tap anywhere to start' : 'New round — press SPACE or click the court to start';
 });
 
 function newRound(){
@@ -1403,6 +1432,41 @@ function drawShotClock(){
   ctx.restore();
 }
 
+// the "how to play" card shown before the first toss
+function drawStartCard(){
+  const cx = VW/2, cy = VH/2;
+  const w = Math.min(250, VW/2 - 24);
+  const pulse = reduceMotion ? 1 : 0.75 + 0.25*Math.sin(performance.now()/300);
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,10,14,0.45)';
+  ctx.fillRect(0,0,VW,VH);
+  ctx.beginPath();
+  addRoundRectSubpath(ctx, cx, cy, w, 118, 18);
+  ctx.fillStyle = 'rgba(22,26,36,0.94)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(226,160,92,0.6)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle = '#e2a05c';
+  ctx.font = (TOUCH ? '30px ' : '26px ') + DISPLAY_FONT;
+  ctx.fillText(TOUCH ? 'Tap anywhere' : 'Press SPACE', cx, cy-62);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#9aa2b6';
+  ctx.font = '600 17px ' + FONT;
+  ctx.fillText(TOUCH ? 'to start' : 'or click the court to start', cx, cy-28);
+  ctx.fillStyle = '#e9ecf2';
+  ctx.font = '600 18px ' + FONT;
+  ctx.fillText((TOUCH ? 'Tap' : 'Press') + ' once to lock your aim', cx, cy+14);
+  ctx.fillText((TOUCH ? 'Tap' : 'Press') + ' again to lock your power', cx, cy+44);
+  ctx.fillStyle = '#9aa2b6';
+  ctx.font = '16px ' + FONT;
+  ctx.fillText('Land it in the center circle', cx, cy+82);
+  ctx.restore();
+}
+
 function drawBanner(text, color){
   ctx.save();
   ctx.font = '22px ' + DISPLAY_FONT;
@@ -1446,7 +1510,7 @@ function drawGameOver(){
   ctx.fillText(hits + ' in the circle  ·  high score ' + highScore, cx, cy+36);
   ctx.fillStyle = '#9aa2b6';
   ctx.font = '15px ' + FONT;
-  ctx.fillText(TOUCH ? 'Tap for a new round' : 'Press SPACE or tap for a new round', cx, cy+82);
+  ctx.fillText(TOUCH ? 'Tap anywhere for a new round' : 'Press SPACE or click for a new round', cx, cy+82);
   ctx.restore();
 }
 
@@ -1483,7 +1547,7 @@ function draw(){
   ctx.restore();
 
   // screen-space overlays, always upright
-  if(stateName === 'idle') drawBanner('Find a seat and step up', '#e9ecf2');
+  if(stateName === 'idle') drawStartCard();
   else if(stateName === 'aiming' || stateName === 'power') drawShotClock();
   else if(stateName === 'violation') drawBanner('SHOT CLOCK VIOLATION', '#d9614f');
   else if(stateName === 'gameover') drawGameOver();
