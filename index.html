@@ -1110,81 +1110,158 @@ function drawThrownObject(x, y, heightOffset, spin){
 }
 
 function toySmoothstep(t){ t = Math.max(0, Math.min(1, t)); return t*t*(3-2*t); }
-function toyLean(t){ return 9.0 * toySmoothstep((t-0.2)/0.8); }
+function toyLean(t){ return 9.0 * toySmoothstep((t-0.15)/0.85); } // gentle rightward curve toward the head
 function toyHalfWidth(t){
-  if(t < 0.10) return 8.0 - (8.0-7.2)*toySmoothstep(t/0.10);
-  if(t < 0.70) return 7.2;
-  if(t < 0.85){ const f = toySmoothstep((t-0.70)/0.15); return 7.2 + (9.3-7.2)*f; }
-  const f = Math.min((t-0.85)/0.15, 1);
-  return 9.3 * Math.sqrt(Math.max(0, 1-f*f));
+  const lerp = (a,b,f)=>a+(b-a)*f;
+  if(t < 0.08) return lerp(8.2, 7.4, toySmoothstep(t/0.08));           // flared base
+  if(t < 0.62) return lerp(7.4, 7.0, (t-0.08)/0.54);                   // shaft, slight taper
+  if(t < 0.72) return lerp(7.0, 7.7, toySmoothstep((t-0.62)/0.10));    // neck swells
+  if(t < 0.76) return lerp(7.7, 9.4, toySmoothstep((t-0.72)/0.04));    // ridge under the head
+  const f = Math.min((t-0.76)/0.24, 1);
+  return 9.4 * Math.sqrt(Math.max(0, 1-f*f)) * (1 - 0.05*f);           // rounded dome
+}
+
+// a sample along the toy's centreline: position, half-width and the right-hand normal
+const TOY_N = 64, TOY_BASE = 19, TOY_TIP = -37;
+function toySamples(){
+  const pts = [];
+  for(let i=0;i<=TOY_N;i++){
+    const t = i/TOY_N;
+    pts.push({ t, x: toyLean(t), y: TOY_BASE + t*(TOY_TIP-TOY_BASE), hw: toyHalfWidth(t) });
+  }
+  for(let i=0;i<=TOY_N;i++){
+    const a = pts[Math.max(0,i-1)], b = pts[Math.min(TOY_N,i+1)];
+    const tx = b.x-a.x, ty = b.y-a.y, l = Math.hypot(tx,ty) || 1;
+    pts[i].nx = -ty/l; pts[i].ny = tx/l;
+  }
+  return pts;
+}
+const TOY_PTS = toySamples();
+
+// stroke a line that follows the shaft's curve, offset across it (-1 = left edge, +1 = right edge)
+function toyOffsetLine(c, from, to, k){
+  c.beginPath();
+  let first = true;
+  for(const p of TOY_PTS){
+    if(p.t < from || p.t > to) continue;
+    const x = p.x + p.nx*p.hw*k, y = p.y + p.ny*p.hw*k;
+    if(first){ c.moveTo(x,y); first = false; } else c.lineTo(x,y);
+  }
+  c.stroke();
 }
 
 function drawToyShape(c){
-  const baseY = 20, tipY = -34;
   const p = bonusActive
-    ? { hi:'#5a5a5a', mid:'#2b2b2b', lo:'#050505', stroke:'#000000' }
+    ? { hi:'#6a6a6a', mid:'#2b2b2b', lo:'#050505', stroke:'#000000' }
     : TOY_COLORS[toyColor];
+  c.save();
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
 
-  const cupY = baseY + 2, cupRX = 12, cupRY = 4;
+  // suction-cup base: a flat disc with a lighter top face and a darker rim
+  const cupY = TOY_BASE + 3;
   c.beginPath();
-  c.ellipse(0, cupY, cupRX, cupRY, 0, 0, Math.PI*2);
+  c.ellipse(0.5, cupY+1.2, 13.5, 4.6, 0, 0, Math.PI*2);
   c.fillStyle = p.lo;
   c.fill();
-  c.strokeStyle = p.stroke;
-  c.lineWidth = 1;
-  c.stroke();
+  c.strokeStyle = p.stroke; c.lineWidth = 1; c.stroke();
+  c.beginPath();
+  c.ellipse(0.5, cupY-0.2, 12, 3.6, 0, 0, Math.PI*2);
+  const cg = c.createLinearGradient(-12, 0, 13, 0);
+  cg.addColorStop(0, p.mid); cg.addColorStop(0.35, p.hi); cg.addColorStop(1, p.lo);
+  c.fillStyle = cg;
+  c.fill();
 
-  const ballR = 6.5, ballSideX = -10;
-  [[ballSideX-2, baseY-7], [ballSideX+1, baseY-1]].forEach(([bx,by])=>{
+  // balls: two spheres tucked behind the base, the far one in shadow
+  [[4.5, TOY_BASE-5, 6.6, 0.55], [-6.5, TOY_BASE-3.5, 7.2, 0]].forEach(([bx,by,r,dim])=>{
     c.beginPath();
-    c.ellipse(bx, by, ballR, ballR*0.95, 0, 0, Math.PI*2);
-    const bgrad = c.createRadialGradient(bx-2, by-2.5, 1, bx, by, ballR);
-    bgrad.addColorStop(0, p.hi);
-    bgrad.addColorStop(0.6, p.mid);
-    bgrad.addColorStop(1, p.lo);
-    c.fillStyle = bgrad;
+    c.arc(bx, by, r, 0, Math.PI*2);
+    const g = c.createRadialGradient(bx-r*0.4, by-r*0.45, r*0.1, bx, by, r);
+    g.addColorStop(0, p.hi); g.addColorStop(0.55, p.mid); g.addColorStop(1, p.lo);
+    c.fillStyle = g;
     c.fill();
-    c.strokeStyle = p.stroke;
-    c.lineWidth = 1;
-    c.stroke();
+    if(dim){ c.fillStyle = 'rgba(0,0,0,' + (0.25*dim) + ')'; c.fill(); }
+    c.strokeStyle = p.stroke; c.lineWidth = 1; c.stroke();
   });
 
-  const N = 36;
-  const rightPts = [], leftPts = [];
-  let minX = Infinity, maxX = -Infinity;
-  for(let i=0; i<=N; i++){
-    const t = i/N;
-    const y = baseY + t*(tipY-baseY);
-    const hw = toyHalfWidth(t);
-    const cx = toyLean(t);
-    rightPts.push([cx+hw, y]);
-    leftPts.push([cx-hw, y]);
-    minX = Math.min(minX, cx-hw);
-    maxX = Math.max(maxX, cx+hw);
-  }
-  c.beginPath();
-  c.moveTo(rightPts[0][0], rightPts[0][1]);
-  for(let i=1;i<=N;i++) c.lineTo(rightPts[i][0], rightPts[i][1]);
-  for(let i=N;i>=0;i--) c.lineTo(leftPts[i][0], leftPts[i][1]);
-  c.closePath();
+  // body outline
+  const body = new Path2D();
+  TOY_PTS.forEach((q,i)=>{ const x=q.x+q.nx*q.hw, y=q.y+q.ny*q.hw; i ? body.lineTo(x,y) : body.moveTo(x,y); });
+  for(let i=TOY_N;i>=0;i--){ const q=TOY_PTS[i]; body.lineTo(q.x-q.nx*q.hw, q.y-q.ny*q.hw); }
+  body.closePath();
+  // outline only the sides and head, so the shaft blends into the cup instead of ending in a hard line
+  const edge = new Path2D();
+  TOY_PTS.forEach((q,i)=>{ const x=q.x+q.nx*q.hw, y=q.y+q.ny*q.hw; i ? edge.lineTo(x,y) : edge.moveTo(x,y); });
+  for(let i=TOY_N;i>=0;i--){ const q=TOY_PTS[i]; edge.lineTo(q.x-q.nx*q.hw, q.y-q.ny*q.hw); }
 
-  const grad = c.createLinearGradient(minX, 0, maxX, 0);
-  grad.addColorStop(0, p.lo);
-  grad.addColorStop(0.32, p.mid);
-  grad.addColorStop(0.52, p.hi);
-  grad.addColorStop(0.72, p.mid);
-  grad.addColorStop(1, p.lo);
-  c.fillStyle = grad;
+  // shade it like a cylinder lit from the upper left, following the curve
+  c.fillStyle = p.mid;
+  c.fill(body);
+  c.save();
+  c.clip(body);
+  c.strokeStyle = p.lo;
+  c.globalAlpha = 0.65; c.lineWidth = 5;   toyOffsetLine(c, 0, 1, 1.0);
+  c.globalAlpha = 0.35; c.lineWidth = 5;   toyOffsetLine(c, 0, 1, 0.55);
+  c.globalAlpha = 0.5;  c.lineWidth = 4;   toyOffsetLine(c, 0, 1, -1.05);
+  c.strokeStyle = p.hi;
+  c.globalAlpha = 0.9;  c.lineWidth = 4;   toyOffsetLine(c, 0.04, 0.97, -0.38);
+  c.globalAlpha = 1;
+
+  // glossy dome on the head
+  const head = TOY_PTS[Math.round(TOY_N*0.88)];
+  const hg = c.createRadialGradient(head.x-3, head.y-3, 0.5, head.x, head.y, 11);
+  hg.addColorStop(0, 'rgba(255,255,255,0.55)');
+  hg.addColorStop(0.35, 'rgba(255,255,255,0.12)');
+  hg.addColorStop(1, 'rgba(255,255,255,0)');
+  c.fillStyle = hg;
+  c.fillRect(head.x-14, head.y-14, 28, 28);
+
+  // ridge where the head meets the shaft: a shadowed crease with a lit lip above it
+  const ridgeAt = (t, k)=>{
+    const q = TOY_PTS[Math.round(TOY_N*t)];
+    return [q.x + q.nx*q.hw*k, q.y + q.ny*q.hw*k];
+  };
+  const crease = (t, dip)=>{
+    const [lx,ly] = ridgeAt(t, -1), [rx,ry] = ridgeAt(t, 1);
+    c.beginPath();
+    c.moveTo(lx, ly);
+    c.quadraticCurveTo((lx+rx)/2, (ly+ry)/2 + dip, rx, ry);
+    c.stroke();
+  };
+  c.strokeStyle = p.lo; c.globalAlpha = 0.7; c.lineWidth = 1.6; crease(0.735, 3.2);
+  c.strokeStyle = p.hi; c.globalAlpha = 0.5; c.lineWidth = 1;   crease(0.765, 2.6);
+
+  // a couple of soft veins along the shaft
+  c.strokeStyle = p.lo; c.globalAlpha = 0.32; c.lineWidth = 1;
+  c.beginPath();
+  TOY_PTS.filter(q => q.t > 0.12 && q.t < 0.66).forEach((q,i)=>{
+    const k = 0.18 + Math.sin(q.t*22)*0.12;
+    const x = q.x + q.nx*q.hw*k, y = q.y + q.ny*q.hw*k;
+    i ? c.lineTo(x,y) : c.moveTo(x,y);
+  });
+  c.stroke();
+  c.beginPath();
+  TOY_PTS.filter(q => q.t > 0.3 && q.t < 0.6).forEach((q,i)=>{
+    const k = 0.55 + Math.sin(q.t*18+1)*0.08;
+    const x = q.x + q.nx*q.hw*k, y = q.y + q.ny*q.hw*k;
+    i ? c.lineTo(x,y) : c.moveTo(x,y);
+  });
+  c.stroke();
+
+  // specular streak down the lit side, and a glint on the head
+  c.globalAlpha = 1;
+  c.strokeStyle = 'rgba(255,255,255,0.55)'; c.lineWidth = 1.4;
+  toyOffsetLine(c, 0.12, 0.66, -0.5);
+  c.beginPath();
+  c.ellipse(head.x-3.2, head.y-2.5, 2.2, 1.3, -0.6, 0, Math.PI*2);
+  c.fillStyle = 'rgba(255,255,255,0.8)';
   c.fill();
+  c.restore();
 
   c.strokeStyle = p.stroke;
   c.lineWidth = 1.2;
-  c.stroke();
-
-  c.beginPath();
-  c.ellipse(toyLean(0.4)-2.5, 0, 1.8, 15, -0.12, 0, Math.PI*2);
-  c.fillStyle = 'rgba(255,255,255,0.35)';
-  c.fill();
+  c.stroke(edge);
+  c.restore();
 }
 
 function drawShadow(x,y, sizeFactor){
