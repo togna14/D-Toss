@@ -166,6 +166,20 @@
     border-color:var(--text);
     box-shadow:0 0 0 2px rgba(0,0,0,0.4);
   }
+  /* phones: tighter page so the game gets the screen */
+  @media (max-width: 600px){
+    body{ padding:10px 8px 18px; justify-content:flex-start; }
+    h1{ font-size:26px; margin-bottom:6px; }
+    .subtitle{ display:none; }
+    .color-picker{ margin-bottom:6px; }
+    .color-swatch{ width:32px; height:32px; }
+    .hud{ gap:2px 14px; padding:6px 12px; font-size:13px; margin-bottom:8px; border-radius:10px; }
+    .hud-extra{ display:none; }
+    .status-line{ font-size:14px; margin-top:8px; min-height:40px; }
+    .controls{ margin-top:8px; }
+    .instructions{ font-size:13px; margin-top:10px; }
+  }
+  body.portrait #gameCanvas{ max-width:min(100%, 620px); max-height:calc(100svh - 140px); width:auto; }
   @media (prefers-reduced-motion: reduce){
     *{transition:none !important;}
   }
@@ -187,8 +201,8 @@
     <div>Score: <b id="scoreVal">0</b></div>
     <div>Toss: <b id="attemptsVal">0 / 10</b></div>
     <div>High score: <b id="highVal">—</b></div>
-    <div>Closest: <b id="bestVal">—</b></div>
-    <div>Section: <b id="levelVal">—</b></div>
+    <div class="hud-extra">Closest: <b id="bestVal">—</b></div>
+    <div class="hud-extra">Section: <b id="levelVal">—</b></div>
     <div>Streak: <b id="streakVal">0</b></div>
   </div>
 
@@ -212,11 +226,34 @@
 {
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
-const W = 1000, H = 700;
+const W = 1000, H = 700; // world size: the arena is always laid out landscape
 const DPR = Math.min(window.devicePixelRatio || 1, 2);
-canvas.width = W * DPR;
-canvas.height = H * DPR;
-ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+// On an upright phone the view turns 90° (court runs top to bottom) and trims the
+// empty concourse around the bowl, so the court is much bigger on a narrow screen.
+// Visible world area in portrait: x 50..950, y 40..660.
+let PORTRAIT = false;
+let VW = W, VH = H; // view (screen) size in canvas units
+function wantPortrait(){ return window.innerHeight > window.innerWidth * 1.15; }
+function setupView(){
+  PORTRAIT = wantPortrait();
+  VW = PORTRAIT ? 620 : W;
+  VH = PORTRAIT ? 900 : H;
+  canvas.width = VW * DPR;
+  canvas.height = VH * DPR;
+  canvas.style.aspectRatio = VW + ' / ' + VH;
+  document.body.classList.toggle('portrait', PORTRAIT);
+}
+// map world coordinates onto the view
+function applyWorld(c){
+  if(PORTRAIT){ c.translate(660, -50); c.rotate(Math.PI/2); }
+}
+// move to a world point and undo the view rotation, so text and sprites stay upright
+function upright(c, x, y){
+  c.translate(x, y);
+  if(PORTRAIT) c.rotate(-Math.PI/2);
+}
+setupView();
 const FONT = 'Inter, "Segoe UI", Arial, sans-serif';
 const DISPLAY_FONT = 'Bungee, Impact, sans-serif';
 
@@ -235,6 +272,10 @@ function load(key){ try{ return localStorage.getItem(key); }catch(e){ return nul
 function save(key, val){ try{ localStorage.setItem(key, val); }catch(e){} }
 
 const ROUND_LEN = 10;
+// touch screens get "Tap" in the hints instead of "SPACE"
+const TOUCH = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+const KEY = TOUCH ? 'Tap' : 'SPACE';
+if(TOUCH) statusLine.textContent = 'Tap the court to find your seat';
 const PX_PER_FT = 5.0;
 
 // ---- streak bonus: 3 center-circle landings in a row unlocks the black toy + 2x points ----
@@ -547,7 +588,7 @@ function finalizeThrow(){
   refreshHud();
   lastResult = { label, points, feet };
   resultAt = performance.now();
-  const next = attempts >= ROUND_LEN ? 'SPACE for final score' : 'SPACE to toss again';
+  const next = attempts >= ROUND_LEN ? KEY + ' for final score' : KEY + ' to toss again';
   statusLine.textContent = label + '  (+' + points + ' pts, ' + feet + ' ft off) — ' + next;
   stateName = 'result';
 }
@@ -561,7 +602,7 @@ function shotClockViolation(){
   beep(160, 0.35, 'sawtooth', 0.15);
   lastResult = { label: 'SHOT CLOCK VIOLATION!', points: 0, feet: null };
   resultAt = performance.now();
-  const next = attempts >= ROUND_LEN ? 'SPACE for final score' : 'SPACE to try again';
+  const next = attempts >= ROUND_LEN ? KEY + ' for final score' : KEY + ' to try again';
   statusLine.textContent = 'SHOT CLOCK VIOLATION! Too slow — 0 pts. ' + next;
   stateName = 'violation';
 }
@@ -579,7 +620,7 @@ function endRound(){
   refreshHud();
   resultAt = performance.now();
   stateName = 'gameover';
-  statusLine.textContent = (newHigh ? 'New high score! ' : 'Round over! ') + 'Final score ' + score + ' — SPACE for a new round';
+  statusLine.textContent = (newHigh ? 'New high score! ' : 'Round over! ') + 'Final score ' + score + ' — ' + KEY + ' for a new round';
 }
 
 // ---- update (time-based, so speed is the same on 60Hz and 120Hz screens) ----
@@ -679,9 +720,10 @@ const SKIN = ['#f1c9a5','#e0ac69','#c68642','#8d5524','#ffdbac'];
 
 function buildArenaLayer(){
   const off = document.createElement('canvas');
-  off.width = W*DPR; off.height = H*DPR;
+  off.width = VW*DPR; off.height = VH*DPR;
   const o = off.getContext('2d');
   o.scale(DPR, DPR);
+  applyWorld(o);
   const cx = target.x, cy = target.y;
   const ringCount = 5;
   spectators = [];
@@ -822,12 +864,15 @@ function buildArenaLayer(){
       const diag = deg % 90 !== 0;
       const pt = roundRectRayPoint(ax, ay, r, (deg + (diag ? 11 : 0)) * Math.PI/180);
       const label = lvl.key[0] + '0' + (n+1);
+      o.save();
+      upright(o, cx+pt.x, cy+pt.y);
       o.beginPath();
-      addRoundRectSubpath(o, cx+pt.x, cy+pt.y, 12, 6.5, 4);
+      addRoundRectSubpath(o, 0, 0, 12, 6.5, 4);
       o.fillStyle = 'rgba(10,12,16,0.78)';
       o.fill();
       o.fillStyle = lvl.tag;
-      o.fillText(label, cx+pt.x, cy+pt.y+0.5);
+      o.fillText(label, 0, 0.5);
+      o.restore();
     });
   });
 
@@ -959,6 +1004,14 @@ function drawCourtInto(o){
 buildArenaLayer();
 // re-render lettering once the web font has arrived
 if(document.fonts && document.fonts.ready) document.fonts.ready.then(buildArenaLayer);
+// switch layout when the phone is turned
+let resizeTimer = 0;
+window.addEventListener('resize', ()=>{
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(()=>{
+    if(wantPortrait() !== PORTRAIT){ setupView(); buildArenaLayer(); }
+  }, 120);
+});
 
 // ---- camera flashes in the crowd (a burst when someone lands a big toss) ----
 function flashBurst(n){
@@ -989,8 +1042,7 @@ function drawFlashes(){
 
 // ---- drawing helpers ----
 function drawStadium(){
-  ctx.drawImage(arenaLayer, 0, 0, W, H);
-  drawFlashes();
+  ctx.drawImage(arenaLayer, 0, 0, VW, VH);
 }
 function roundRect(x,y,w,h,r){
   ctx.beginPath();
@@ -1094,13 +1146,15 @@ function drawPowerArrow(power, alpha){
   ctx.font = 'bold 14px ' + FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(Math.round(power)+'%', ex + dx*22, ey + dy*22);
+  upright(ctx, ex + dx*22, ey + dy*22);
+  ctx.fillText(Math.round(power)+'%', 0, 0);
   ctx.restore();
 }
 
 function drawThrownObject(x, y, heightOffset, spin){
   ctx.save();
-  ctx.translate(x, y - heightOffset);
+  upright(ctx, x, y);
+  ctx.translate(0, -heightOffset);
   const arcScale = 1 + heightOffset/140;
   const bonusScale = bonusActive ? 2 : 1; // the black toy is twice the size
   ctx.rotate(spin);
@@ -1266,8 +1320,9 @@ function drawToyShape(c){
 
 function drawShadow(x,y, sizeFactor){
   ctx.save();
+  upright(ctx, x, y);
   ctx.beginPath();
-  ctx.ellipse(x, y, 14*sizeFactor, 6*sizeFactor, 0, 0, Math.PI*2);
+  ctx.ellipse(0, 0, 14*sizeFactor, 6*sizeFactor, 0, 0, Math.PI*2);
   ctx.fillStyle = 'rgba(0,0,0,0.35)';
   ctx.fill();
   ctx.restore();
@@ -1314,17 +1369,18 @@ function drawPopup(){
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 5;
   ctx.strokeStyle = 'rgba(0,0,0,0.6)';
-  const y = popup.y - age*40;
-  ctx.strokeText(popup.text, popup.x, y);
+  upright(ctx, popup.x, popup.y);
+  const y = -age*40;
+  ctx.strokeText(popup.text, 0, y);
   ctx.fillStyle = popup.color;
-  ctx.fillText(popup.text, popup.x, y);
+  ctx.fillText(popup.text, 0, y);
   ctx.restore();
 }
 
 function drawShotClock(){
   const secs = Math.max(0, shotClockRemaining);
   const urgent = secs <= 3;
-  const cx = W/2, cy = 34;
+  const cx = VW/2, cy = 34;
   ctx.save();
 
   ctx.beginPath();
@@ -1354,21 +1410,22 @@ function drawBanner(text, color){
   ctx.textBaseline = 'middle';
   const w = ctx.measureText(text).width + 40;
   ctx.beginPath();
-  addRoundRectSubpath(ctx, W/2, 34, w/2, 22, 12);
+  addRoundRectSubpath(ctx, VW/2, 34, w/2, 22, 12);
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   ctx.fill();
   ctx.fillStyle = color;
-  ctx.fillText(text, W/2, 35);
+  ctx.fillText(text, VW/2, 35);
   ctx.restore();
 }
 
 function drawGameOver(){
   ctx.save();
   ctx.fillStyle = 'rgba(8,10,14,0.72)';
-  ctx.fillRect(0,0,W,H);
-  const cx = W/2, cy = H/2;
+  ctx.fillRect(0,0,VW,VH);
+  const cx = VW/2, cy = VH/2;
+  const cardW = Math.min(230, VW/2 - 20);
   ctx.beginPath();
-  addRoundRectSubpath(ctx, cx, cy, 230, 130, 18);
+  addRoundRectSubpath(ctx, cx, cy, cardW, 130, 18);
   ctx.fillStyle = '#161a24';
   ctx.fill();
   ctx.strokeStyle = newHigh ? '#f0c65f' : 'rgba(255,255,255,0.15)';
@@ -1389,25 +1446,25 @@ function drawGameOver(){
   ctx.fillText(hits + ' in the circle  ·  high score ' + highScore, cx, cy+36);
   ctx.fillStyle = '#9aa2b6';
   ctx.font = '15px ' + FONT;
-  ctx.fillText('Press SPACE or tap for a new round', cx, cy+82);
+  ctx.fillText(TOUCH ? 'Tap for a new round' : 'Press SPACE or tap for a new round', cx, cy+82);
   ctx.restore();
 }
 
 // ---- main draw ----
 function draw(){
-  ctx.clearRect(0,0,W,H);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0,0,VW,VH);
   drawStadium();
+  ctx.save();
+  applyWorld(ctx);
+  drawFlashes();
   if(stateName !== 'gameover') drawPastLandings();
   drawPlayer();
 
-  if(stateName === 'idle'){
-    drawBanner('Find a seat and step up', '#e9ecf2');
-  } else if(stateName === 'aiming'){
+  if(stateName === 'aiming'){
     drawAimCursor();
-    drawShotClock();
   } else if(stateName === 'power'){
     drawPowerArrow(powerVal, 0.95);
-    drawShotClock();
   } else if(stateName === 'throwing'){
     drawPowerArrow(lockedPower, 0.35);
     const t = throwT/throwDuration;
@@ -1422,11 +1479,14 @@ function draw(){
     drawShadow(landing.x, landing.y, bonusActive ? 2 : 1);
     drawThrownObject(landing.x, landing.y, 0, 0);
     drawPopup();
-  } else if(stateName === 'violation'){
-    drawBanner('SHOT CLOCK VIOLATION', '#d9614f');
-  } else if(stateName === 'gameover'){
-    drawGameOver();
   }
+  ctx.restore();
+
+  // screen-space overlays, always upright
+  if(stateName === 'idle') drawBanner('Find a seat and step up', '#e9ecf2');
+  else if(stateName === 'aiming' || stateName === 'power') drawShotClock();
+  else if(stateName === 'violation') drawBanner('SHOT CLOCK VIOLATION', '#d9614f');
+  else if(stateName === 'gameover') drawGameOver();
 }
 
 // ---- keep the round alive across page reloads caused by a new version ----
